@@ -7,7 +7,13 @@
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const encPath = (p) => p.split('/').map(encodeURIComponent).join('/');
-  const getJSON = (u) => fetch(u).then((r) => (r.ok ? r.json() : Promise.reject(new Error(u + ' ' + r.status))));
+  const getJSON = async (u) => {
+    const r = await fetch(u);
+    // a portal started before an update answers new /api/ requests with its page instead of data
+    if (u.startsWith('/api/') && (r.status === 404 || /text\/html/.test(r.headers.get('content-type') || ''))) throw new Error('the portal was updated while it was running. Double-click “ChatGPT Local.bat” to load the new version, then refresh this page.');
+    if (!r.ok) throw new Error(u + ' ' + r.status);
+    return r.json();
+  };
 
   const P = {
     panel: '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/>',
@@ -37,6 +43,8 @@
     dots: '<circle cx="5.5" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="18.5" cy="12" r="1.5" fill="currentColor" stroke="none"/>',
     share: '<path d="M12 3.5v11"/><path d="m7.5 8 4.5-4.5L16.5 8"/><path d="M5 12.5v5A2.5 2.5 0 0 0 7.5 20h9a2.5 2.5 0 0 0 2.5-2.5v-5"/>',
     folderOpen: '<path d="M3 7.5A2.5 2.5 0 0 1 5.5 5h3.6l2 2.2h6.4A2.5 2.5 0 0 1 20 9.7V11"/><path d="M3.2 18.4 5.6 12a2 2 0 0 1 1.9-1.3h12.4a1.2 1.2 0 0 1 1.1 1.6l-2.2 6.1A2.4 2.4 0 0 1 16.5 20h-12a1.4 1.4 0 0 1-1.3-1.6z"/>',
+    star: '<path d="m12 3.6 2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.6 9.7l5.8-.8z"/>',
+    prompts: '<path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v8a2.5 2.5 0 0 1-2.5 2.5H10l-4.2 3.2c-.5.4-1.3 0-1.3-.6V17A2.5 2.5 0 0 1 4 14.5z"/><path d="M8 8.8h8M8 12.2h5"/>',
     power: '<path d="M12 3v8"/><path d="M6.4 6.6a8 8 0 1 0 11.2 0"/>',
     link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
   };
@@ -97,7 +105,7 @@
   }
 
   // ---------- state ----------
-  const S = { convs: [], byId: {}, cache: new Map(), branchSel: {}, root: '' };
+  const S = { convs: [], byId: {}, cache: new Map(), branchSel: {}, root: '', stars: new Set() };
   let REG = []; // files referenced by rendered DOM (data-file = index)
   const reg = (f) => (REG.push(f), REG.length - 1);
 
@@ -573,6 +581,16 @@ try{
     return d;
   }
 
+  // If a message is not on the version of the chat being shown (an edited prompt), switch to the version that has it.
+  function showBranchOf(d, mid) {
+    const map = d.conv.mapping || {}, sel = S.branchSel[d.s.id] || (S.branchSel[d.s.id] = {});
+    if (!map[mid] || computePath(d.conv, sel).includes(mid)) return;
+    for (let n = mid; map[n] && map[map[n].parent]; n = map[n].parent) {
+      const kids = (map[map[n].parent].children || []).filter((k) => map[k]);
+      sel[map[n].parent] = kids.indexOf(n);
+    }
+  }
+
   function computePath(conv, sel) {
     const map = conv.mapping || {};
     const onCurrent = new Set();
@@ -639,6 +657,28 @@ try{
     return f ? `<a class="file-chip" href="${esc(f.url)}" data-file="${reg(f)}">${inner}</a>` : `<div class="file-chip">${inner}</div>`;
   }
 
+  // ---------- starred prompts (saved by the server in chats/starred_prompts.json) ----------
+  function starBtn(chat, mid) {
+    const on = S.stars.has(mid);
+    return `<button type="button" class="act star${on ? ' on' : ''}" data-star="${esc(mid)}" data-star-chat="${esc(chat)}" aria-pressed="${on}" title="${on ? 'Remove star' : 'Star this prompt'}">${icon('star', 'i-sm')}</button>`;
+  }
+  async function toggleStar(btn) {
+    const mid = btn.dataset.star, chat = btn.dataset.starChat, on = !S.stars.has(mid);
+    const paint = (v) => {
+      if (v) S.stars.add(mid); else S.stars.delete(mid);
+      for (const b of $$(`[data-star="${CSS.escape(mid)}"]`)) {
+        b.classList.toggle('on', v); b.setAttribute('aria-pressed', v); b.title = v ? 'Remove star' : 'Star this prompt';
+      }
+      if (location.pathname === '/prompts' && showPrompts.redraw) showPrompts.redraw(true);
+    };
+    paint(on);
+    try {
+      const r = await fetch('/api/star', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chat, message: mid, starred: on }) });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'HTTP ' + r.status);
+      toast(on ? 'Prompt starred' : 'Star removed');
+    } catch (e) { paint(!on); toast('Could not save the star: ' + e.message, 4000); }
+  }
+
   function renderUserTurn(turn, d) {
     const m = turn.msg;
     const images = [], files = [];
@@ -667,7 +707,7 @@ try{
       html += `<div class="user-bubble${long ? ' collapsed' : ''}">${esc(text)}</div>`;
       if (long) html += `<button class="show-more" data-expand>Show more</button>`;
     }
-    html += `<div class="msg-actions"><span class="msg-meta">${esc(fmtTime(m.create_time))}</span>${branchNav(d.conv, turn.node)}<button class="act" data-copy-msg="${esc(m.id)}" title="Copy">${icon('copy', 'i-sm')}</button></div></div>`;
+    html += `<div class="msg-actions"><span class="msg-meta">${esc(fmtTime(m.create_time))}</span>${branchNav(d.conv, turn.node)}${starBtn(d.s.id, m.id)}<button class="act" data-copy-msg="${esc(m.id)}" title="Copy">${icon('copy', 'i-sm')}</button></div></div>`;
     return html;
   }
 
@@ -931,6 +971,7 @@ try{
     const item = (href, ic, label, active, extra = '') => `<a class="sb-item${active ? ' active' : ''}" href="${esc(href)}">${ic}<span class="label">${esc(label)}</span>${extra}</a>`;
     let h = `<div class="sb-head"><a class="sb-brand" href="/"><img src="/static/favicon.svg" alt="">ChatGPT Local</a><span class="sb-tools"><button class="icon-btn" data-open-search title="Search chats (Ctrl K)">${icon('search')}</button><button class="icon-btn" data-toggle-sidebar title="Close sidebar">${icon('panel')}</button></span></div><div class="sb-scroll">`;
     h += item('/library', icon('library'), 'Library', path === '/library');
+    h += item('/prompts', icon('prompts'), 'Prompts Gallery', path === '/prompts');
     h += `<div class="sb-section"><div class="sb-section-title">Projects</div>`;
     if (!projs.length) h += `<div class="sb-empty">No projects backed up</div>`;
     const collapsed = collapsedProjects();
@@ -952,7 +993,7 @@ try{
     h += S.convs.length ? recentChats().map((s) => item(chatUrl(s), '', s.title, s.id === activeChat, moreBtn('chat', s.id, s.title))).join('') : `<div class="sb-empty">No chats backed up yet</div>`;
     h += `</div></div>`;
     const theme = getTheme();
-    h += `<div class="sb-foot"><div class="who"><span class="avatar">${icon('archive', 'i-sm')}</span><span class="meta"><b>Local archive</b><span>${S.convs.length} chat${S.convs.length === 1 ? '' : 's'} · view only</span></span></div><button class="icon-btn" data-theme-cycle title="Theme: ${theme}">${icon(theme === 'light' ? 'sun' : theme === 'dark' ? 'moon' : 'monitor')}</button><button class="icon-btn" data-stop-portal title="Stop portal">${icon('power')}</button></div>`;
+    h += `<div class="sb-foot"><div class="who"><span class="avatar">${icon('archive', 'i-sm')}</span><span class="meta"><b>Local archive</b><span>${S.convs.length} chat${S.convs.length === 1 ? '' : 's'}</span></span></div><button class="icon-btn" data-theme-cycle title="Theme: ${theme}">${icon(theme === 'light' ? 'sun' : theme === 'dark' ? 'moon' : 'monitor')}</button><button class="icon-btn" data-stop-portal title="Stop portal">${icon('power')}</button></div>`;
     $('#sidebar').innerHTML = h;
   }
 
@@ -970,6 +1011,26 @@ try{
 
   function convRow(s) {
     return `<a class="row" href="${esc(chatUrl(s))}"><div class="r-main"><div class="r-title">${esc(s.title)}</div><div class="r-sub">${esc(s.preview || '')}</div></div><div class="r-date">${esc(fmtDate(s.update_time))}</div></a>`;
+  }
+
+  // Scroll to an element and keep it there while images, diagrams and widgets above it finish loading
+  // (until the reader scrolls, or 8 s).
+  function holdInView(el, block) {
+    const sc = $('#scroll');
+    const place = () => { // moves only the chat: scrollIntoView would also shift the page around it
+      const h = sc.clientHeight, top0 = sc.getBoundingClientRect().top;
+      let r = el.getBoundingClientRect(), gap = block === 'start' ? 16 : Math.max(16, (h - r.height) / 2);
+      const bubble = block === 'start' && el.querySelector('.user-bubble');
+      if (bubble && bubble.getBoundingClientRect().top - r.top > h * 0.5) { r = bubble.getBoundingClientRect(); gap = h * 0.35; } // tall attachments above the text
+      sc.scrollTop += r.top - top0 - gap;
+    };
+    place();
+    const ro = new ResizeObserver(() => (el.isConnected ? place() : stop()));
+    const evs = ['wheel', 'touchstart', 'pointerdown', 'keydown'];
+    const stop = () => { ro.disconnect(); clearTimeout(timer); evs.forEach((n) => document.removeEventListener(n, stop, true)); };
+    const timer = setTimeout(stop, 8000);
+    evs.forEach((n) => document.addEventListener(n, stop, true));
+    for (const t of sc.querySelectorAll('.turn')) ro.observe(t);
   }
 
   async function showChat(id, opts = {}) {
@@ -990,14 +1051,15 @@ try{
     let d;
     try { d = await loadConv(id); } catch (e) { $('#thread').innerHTML = `<div class="empty">Could not load this chat: ${esc(e.message)}</div>`; return; }
     if (S.current !== id + location.search) return; // navigated away meanwhile
+    if (opts.m) showBranchOf(d, opts.m);
     renderThread(d);
     const sc = $('#scroll');
     if (opts.m) {
       const target = $(`[data-mid="${CSS.escape(opts.m)}"]`) || $$('[data-nodes]').find((el) => el.dataset.nodes.split(' ').includes(opts.m));
       if (target) {
         const hit = opts.q && markHit(target, opts.q);
-        if (hit) { hit.scrollIntoView({ block: 'center' }); return; }
-        target.scrollIntoView({ block: 'center' });
+        if (hit) { holdInView(hit, 'center'); return; }
+        holdInView(target, target.matches('.turn.user') ? 'start' : 'center'); // a prompt goes to the top, its answer below it
         target.classList.add('flash');
         setTimeout(() => target.classList.remove('flash'), 2400);
         return;
@@ -1081,6 +1143,156 @@ try{
     };
     showLibrary.redraw = draw;
     draw();
+  }
+
+  // ---------- prompts gallery ----------
+  const PG = { items: [], q: '', view: 'new', project: '', short: false, shut: new Set(), scroll: 0, vocab: null };
+  const words = (s) => s.toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
+
+  // Typos: at most `max` single-letter edits (insert, delete, replace, swap neighbours)
+  function within(a, b, max) {
+    if (Math.abs(a.length - b.length) > max) return false;
+    let p2 = [], p1 = Array.from({ length: b.length + 1 }, (_, i) => i);
+    for (let i = 1; i <= a.length; i++) {
+      const cur = [i];
+      for (let j = 1; j <= b.length; j++) {
+        cur[j] = Math.min(p1[j] + 1, cur[j - 1] + 1, p1[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+        if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) cur[j] = Math.min(cur[j], p2[j - 2] + 1);
+      }
+      p2 = p1; p1 = cur;
+    }
+    return p1[b.length] <= max;
+  }
+
+  // Returns {exact, close, marks}. Every word must match, in any order, somewhere in the prompt (or its chat/project
+  // name, as long as one word is in the prompt itself). `close` = needs a typo-tolerant match for some word.
+  function searchPrompts(items, q) {
+    const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
+    const near = terms.map((t) => {
+      const max = t.length >= 8 ? 2 : t.length >= 4 ? 1 : 0;
+      if (!max || !/^[\p{L}]+$/u.test(t)) return null;
+      const set = new Set();
+      for (const w of PG.vocab) {
+        if (w[0] !== t[0] && !(w[0] === t[1] && w[1] === t[0])) continue;
+        if (within(t, w, max) || (t.length >= 6 && w.length > t.length && within(t, w.slice(0, t.length), 1))) set.add(w);
+      }
+      return set;
+    });
+    const exact = [], byName = [], close = [], marks = new Set(terms);
+    for (const p of items) {
+      const name = p.where.toLowerCase();
+      let own = 0, fuzzy = 0, ok = true;
+      const used = [];
+      terms.forEach((t, i) => {
+        if (!ok) return;
+        if (p.low.includes(t)) { own++; return; }
+        const w = near[i] && [...near[i]].find((x) => p.words.has(x));
+        if (name.includes(t)) return;
+        if (w) { own++; fuzzy++; used.push(w); } else ok = false;
+      });
+      if (!ok || !own) continue;
+      if (fuzzy) { close.push(p); used.forEach((w) => marks.add(w)); } else (own === terms.length ? exact : byName).push(p);
+    }
+    return { exact: exact.concat(byName), close, marks: [...marks] }; // all words in the prompt itself come first
+  }
+
+  function markTerms(text, terms) {
+    const ts = terms.filter(Boolean).sort((a, b) => b.length - a.length).map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    if (!ts.length) return esc(text);
+    return text.split(new RegExp(`(${ts.join('|')})`, 'gi')).map((x, i) => (i % 2 ? `<mark>${esc(x)}</mark>` : esc(x))).join('');
+  }
+
+  function promptCard(p, marks) {
+    let text = p.text.replace(/\s*\n\s*/g, '\n');
+    if (marks.length) { // long prompt: start near the first match so the match is visible
+      const low = text.toLowerCase(), at = Math.min(...marks.map((m) => low.indexOf(m)).filter((i) => i >= 0));
+      if (Number.isFinite(at) && at > 140) text = '…' + text.slice(at - 50).replace(/^\S*\s+/, '');
+    }
+    text = text.slice(0, 600);
+    const href = `${chatUrl(p.s)}?m=${encodeURIComponent(p.id)}`;
+    const where = (p.s.project ? `${esc(p.s.project.name)} <span class="sep">/</span> ` : '') + esc(p.s.title);
+    const files = p.files ? `<span class="pg-tag" title="${esc(p.file_names.join(', ') + (p.files > p.file_names.length ? ', …' : ''))}">${icon('file', 'i-sm')}${p.files}</span>` : '';
+    return `<div class="pg-card"><a class="pg-text" href="${esc(href)}">${text ? markTerms(text, marks) : `<span class="pg-none">${esc(p.file_names.length ? p.file_names.join(', ') : p.files === 1 ? 'A file' : p.files + ' files')}</span>`}</a>` +
+      (p.answer ? `<div class="pg-ans">${esc(p.answer)}</div>` : '') +
+      `<div class="pg-foot"><div class="pg-info"><div class="pg-where" title="${esc(p.where)}">${where}</div><div class="pg-date">${esc(fmtDate(p.time))}${files}${p.current ? '' : '<span class="pg-tag" title="You later edited this prompt. Opening it shows that earlier version of the chat.">Earlier version</span>'}</div></div>` +
+      `${p.text ? `<button type="button" class="act" data-pg-copy="${esc(p.id)}" title="Copy prompt">${icon('copy', 'i-sm')}</button>` : ''}${starBtn(p.chat, p.id)}</div></div>`;
+  }
+
+  function promptGroups(list) {
+    const groups = new Map();
+    const add = (key, title, href, p) => { if (!groups.has(key)) groups.set(key, { key, title, href, items: [] }); groups.get(key).items.push(p); };
+    if (PG.view === 'projects') {
+      const order = [...projects().map((x) => x.id), ''];
+      for (const p of list) { const pr = p.s.project; add('p:' + (pr ? pr.id : ''), pr ? pr.name : 'No project', pr && projUrl(pr), p); }
+      return [...groups.values()].sort((a, b) => order.indexOf(a.key.slice(2)) - order.indexOf(b.key.slice(2)));
+    }
+    if (PG.view === 'chats') {
+      for (const p of list) add('c:' + p.chat, p.s.title, chatUrl(p.s), p);
+      for (const g of groups.values()) g.items.reverse(); // in the order you sent them
+      return [...groups.values()]; // chat with the newest prompt first
+    }
+    return list.length ? [{ key: '', items: list }] : [];
+  }
+
+  async function showPrompts(back) {
+    document.title = 'Prompts Gallery · ChatGPT Local';
+    if (!back) PG.scroll = 0;
+    main().innerHTML = topbar(`<div class="topbar-title"><span class="model">Prompts Gallery</span></div>`) + `<div class="scroll" id="pg-scroll"><div class="page pg-page"><div class="empty">Loading…</div></div></div>`;
+    let items;
+    try { items = (await getJSON('/api/prompts')).items; } catch (e) { const el = $('.pg-page'); if (el) el.innerHTML = `<div class="empty">Could not load your prompts: ${esc(e.message)}</div>`; return; }
+    const page = $('.pg-page'), scroller = $('#pg-scroll');
+    if (!page) return; // navigated away meanwhile
+    PG.items = items.filter((p) => S.byId[p.chat]).sort((a, b) => (b.time || 0) - (a.time || 0) || (S.byId[a.chat].create_time || 0) - (S.byId[b.chat].create_time || 0));
+    const vocab = new Set();
+    for (const p of PG.items) {
+      p.s = S.byId[p.chat]; p.low = p.text.toLowerCase(); p.words = new Set(words(p.text));
+      p.where = (p.s.project ? p.s.project.name + ' / ' : '') + p.s.title;
+      p.words.forEach((w) => vocab.add(w));
+    }
+    PG.vocab = [...vocab];
+    // a branched chat repeats its original's prompts: list each once (the original's), except when viewing by chat
+    const seen = new Set(), unique = PG.items.filter((p) => !seen.has(p.id) && seen.add(p.id));
+    page.innerHTML = `<h1 class="pg-h1">Prompts Gallery</h1><div style="color:var(--text-2)">Every prompt you sent, across all backed-up chats. Click one to open it in its chat.</div>` +
+      `<div class="pg-search">${icon('search')}<input id="pg-q" type="search" placeholder="Search your prompts" aria-label="Search your prompts" autocomplete="off" spellcheck="false" value="${esc(PG.q)}"></div>` +
+      `<div class="chips" id="pg-chips"></div><div id="pg-list" aria-live="off"></div>`;
+    const draw = (keep) => {
+      const top = scroller.scrollTop, chip = (v, label) => `<button type="button" class="chip${PG.view === v ? ' active' : ''}" data-pg="view:${v}" aria-pressed="${PG.view === v}">${label}</button>`;
+      const projs = projects();
+      let list = PG.view === 'chats' ? PG.items : unique;
+      $('#pg-chips').innerHTML = chip('new', 'Newest') + chip('projects', 'Projects') + chip('chats', 'Chats') + chip('starred', `Starred (${unique.filter((p) => S.stars.has(p.id)).length})`) +
+        `<span class="pg-gap"></span><select class="chip" id="pg-project" aria-label="Show prompts from"><option value="">All projects</option>${projs.map((p) => `<option value="${esc(p.id)}"${PG.project === p.id ? ' selected' : ''}>${esc(p.name || 'Project')}</option>`).join('')}${S.convs.some((s) => !s.project) ? `<option value="none"${PG.project === 'none' ? ' selected' : ''}>No project</option>` : ''}</select>` +
+        `<button type="button" class="chip${PG.short ? ' active' : ''}" data-pg="short:1" aria-pressed="${PG.short}" title="Hide prompts under 25 characters, like “continue”">Hide short prompts</button>`;
+      if (PG.view === 'starred') list = list.filter((p) => S.stars.has(p.id));
+      if (PG.project) list = list.filter((p) => (p.s.project ? p.s.project.id : 'none') === PG.project);
+      if (PG.short) list = list.filter((p) => p.text.length >= 25);
+      const q = PG.q.trim();
+      let close = [], marks = [];
+      if (q) ({ exact: list, close, marks } = searchPrompts(list, q));
+      const cards = (a) => `<div class="pg-grid">${a.map((p) => promptCard(p, marks)).join('')}</div>`;
+      let h = promptGroups(list).map((g) => {
+        if (!g.key) return cards(g.items);
+        const shut = PG.shut.has(g.key) && !q;
+        return `<section class="pg-group"><div class="pg-ghead"><button type="button" data-pg-fold="${esc(g.key)}" aria-expanded="${!shut}">${icon(shut ? 'right' : 'chevronDown', 'i-sm')}<span class="t">${esc(g.title)}</span><span class="n">${g.items.length}</span></button>${g.href ? `<a href="${esc(g.href)}" title="${PG.view === 'chats' ? 'Open chat' : 'Open project'}">Open</a>` : ''}</div>${shut ? '' : cards(g.items)}</section>`;
+      }).join('');
+      if (close.length) h += `<div class="pg-close">Close matches (different spelling)</div>${cards(close)}`;
+      if (!h) {
+        h = `<div class="empty">${q ? `No prompts match “${esc(q)}”` : PG.view === 'starred' && !S.stars.size ? 'No starred prompts yet. Click the star on any prompt to keep it here.' : 'No prompts here'}</div>`;
+      } else {
+        const n = list.length + close.length;
+        h = `<div class="pg-count" role="status">${n} prompt${n === 1 ? '' : 's'}</div>` + h;
+      }
+      $('#pg-list').innerHTML = h;
+      scroller.scrollTop = keep ? top : 0;
+    };
+    showPrompts.redraw = draw;
+    draw();
+    scroller.scrollTop = PG.scroll;
+    scroller.addEventListener('scroll', () => { PG.scroll = scroller.scrollTop; }, { passive: true });
+    const input = $('#pg-q');
+    input.addEventListener('input', () => { PG.q = input.value; draw(); });
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { const a = $('#pg-list .pg-text'); if (a && PG.q.trim()) navigate(a.getAttribute('href')); } });
+    $('#pg-chips').addEventListener('change', (e) => { if (e.target.id === 'pg-project') { PG.project = e.target.value; draw(); $('#pg-project').focus(); } });
+    if (!back && !isMobile()) input.focus();
   }
 
   // ---------- overlays ----------
@@ -1256,7 +1468,7 @@ try{
     history.pushState(null, '', href);
     route();
   }
-  function route() {
+  function route(isBack) {
     closeOverlay();
     closeItemMenu();
     document.body.classList.remove('sb-open');
@@ -1269,6 +1481,7 @@ try{
     if ((m = p.match(/^\/(?:g\/[^/]+\/)?c\/([^/]+)/))) { S.current = m[1] + location.search; return showChat(m[1], { m: q.get('m'), q: q.get('q') }); }
     if ((m = p.match(/^\/g\/([^/]+)\/project/))) return showProject(m[1], q.get('tab'));
     if (p === '/library') return showLibrary();
+    if (p === '/prompts') return showPrompts(isBack === true);
     return showHome();
   }
 
@@ -1346,6 +1559,10 @@ try{
       const b = t.closest('[data-branch]'); const id = (location.pathname.match(/\/c\/([^/?#]+)/) || [])[1]; const d = S.cache.get(id);
       S.branchSel[id][b.dataset.branch] = +b.dataset.to; renderThread(d, true); return;
     }
+    if (t.closest('[data-star]')) { e.preventDefault(); toggleStar(t.closest('[data-star]')); return; }
+    if (t.closest('[data-pg]')) { const [k, v] = t.closest('[data-pg]').dataset.pg.split(':'); PG[k] = k === 'short' ? !PG.short : v; showPrompts.redraw(); return; }
+    if (t.closest('[data-pg-fold]')) { const k = t.closest('[data-pg-fold]').dataset.pgFold; if (!PG.shut.delete(k)) PG.shut.add(k); showPrompts.redraw(true); return; }
+    if (t.closest('[data-pg-copy]')) { const b = t.closest('[data-pg-copy]'), p = PG.items.find((x) => x.id === b.dataset.pgCopy); if (p) { copyText(p.text, b); toast('Prompt copied'); } return; }
     if (t.closest('[data-lib]')) { const [k, v] = t.closest('[data-lib]').dataset.lib.split(':'); LIB_FILTER[k] = v; showLibrary.redraw && showLibrary.redraw(); return; }
     const a = t.closest('a[href]');
     if (a && !a.target && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.button === 0) {
@@ -1355,6 +1572,7 @@ try{
     }
   });
   document.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'k') { e.preventDefault(); closeOverlay(); navigate('/prompts'); const i = $('#pg-q'); if (i) { i.focus(); i.select(); } return; }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openSearch(); }
     if (e.key === 'Escape' && $('#item-menu')) { const f = $('.sb-item.menu-open .sb-more'); closeItemMenu(); if (f) f.focus(); return; }
     const mb = (e.key === 'Enter' || e.key === ' ') && e.target.closest && e.target.closest('[data-item-menu]');
@@ -1362,7 +1580,7 @@ try{
     const pt = (e.key === 'Enter' || e.key === ' ') && e.target.closest && e.target.closest('[data-proj-toggle]');
     if (pt) { e.preventDefault(); const el = pt.closest('.sb-proj'); toggleProject(el); el.querySelector('[data-proj-toggle]').focus(); }
   });
-  window.addEventListener('popstate', route);
+  window.addEventListener('popstate', () => route(true));
 
   // ---------- boot ----------
   async function boot() {
@@ -1371,6 +1589,7 @@ try{
     const idx = await getJSON('/api/index');
     S.convs = idx.conversations;
     S.root = idx.root;
+    for (const m of Object.values(idx.starred || {})) for (const id of Object.keys(m)) S.stars.add(id);
     for (const s of S.convs) S.byId[s.id] = s;
     route();
   }

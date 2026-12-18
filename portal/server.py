@@ -29,6 +29,13 @@ FILES = os.path.join(ROOT, "files")  # shared, de-duplicated file store (tools/f
 STATIC = os.path.join(HERE, "static")
 VENDOR = os.path.join(HERE, "vendor")
 
+
+def _code_version():
+    return max(os.path.getmtime(os.path.join(HERE, f)) for f in ("server.py", "context.py"))
+
+
+BUILD = _code_version()  # of the code this process runs; a newer launch replaces an older running portal
+
 MIME_OVERRIDES = {
     ".js": "application/javascript", ".mjs": "application/javascript", ".css": "text/css",
     ".json": "application/json", ".svg": "image/svg+xml", ".woff2": "font/woff2",
@@ -123,6 +130,112 @@ def visible_messages(conv):
     return out
 
 
+TEX_SIGNS = {"rightarrow": "→", "to": "→", "Rightarrow": "⇒", "implies": "⇒", "leftrightarrow": "↔", "iff": "⇔",
+             "land": "∧", "wedge": "∧", "lor": "∨", "vee": "∨", "neg": "¬", "lnot": "¬", "forall": "∀", "exists": "∃",
+             "vdash": "⊢", "models": "⊨", "le": "≤", "leq": "≤", "ge": "≥", "geq": "≥", "ne": "≠", "neq": "≠",
+             "times": "×", "cdot": "·", "oplus": "⊕", "in": "∈", "quad": " ", "qquad": " ", "left": "", "right": ""}
+
+
+def _plain(s):
+    """Short plain-text preview of an assistant message (no markdown, math or widget markup)."""
+    s = re.sub(r"```[\w-]*", " ", s)
+    s = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", _strip_widgets(s))
+    s = re.sub(r"\\(?:text|textbf|mathbf|mathrm|mathit|boxed|overline|operatorname)\{([^{}]*)\}", r"\1", s)
+    s = re.sub(r"\\([A-Za-z]+)", lambda m: TEX_SIGNS.get(m.group(1), m.group(1)), s)
+    return re.sub(r"\s+", " ", re.sub(r"[#*`>\\$\[\]()]", "", s)).strip()
+
+
+def user_prompts(conv):
+    """Every prompt the user sent, on all branches (an edited prompt keeps its earlier versions), in chat order,
+    each with the start of the answer it got."""
+    mapping = conv.get("mapping") or {}
+    current, nid = set(), conv.get("current_node")
+    while nid in mapping and nid not in current:
+        current.add(nid)
+        nid = mapping[nid].get("parent")
+
+    def msg(nid):
+        return mapping[nid].get("message") or {}
+
+    def role(nid):
+        m = msg(nid)
+        return None if (m.get("metadata") or {}).get("is_visually_hidden_from_conversation") else (m.get("author") or {}).get("role")
+
+    def text_of(nid):
+        parts = (msg(nid).get("content") or {}).get("parts") or []
+        return clean_text("\n".join(x for x in parts if isinstance(x, str))).strip()
+
+    def answer(nid):
+        # follow the shown branch (else the newest reply) down to the next prompt; the last text is the answer
+        out, seen = "", set()
+        while nid not in seen:
+            seen.add(nid)
+            kids = [k for k in mapping[nid].get("children") or [] if k in mapping]
+            if not kids:
+                break
+            nid = next((k for k in kids if k in current), kids[-1])
+            if role(nid) == "user":
+                break
+            m = msg(nid)
+            if (role(nid) == "assistant" and m.get("recipient", "all") == "all"
+                    and (m.get("content") or {}).get("content_type") in ("text", "multimodal_text")):
+                out = text_of(nid) or out
+        return _plain(out)[:260]
+
+    out = []
+    for nid in mapping:
+        if role(nid) != "user" or (msg(nid).get("content") or {}).get("content_type") not in ("text", "multimodal_text"):
+            continue
+        m = msg(nid)
+        text = text_of(nid)
+        images = [x for x in m["content"].get("parts") or [] if isinstance(x, dict) and x.get("asset_pointer")]
+        names = [a.get("name") or "file" for a in (m.get("metadata") or {}).get("attachments") or []]
+        files = max(len(names), len(images))
+        if text or files:
+            out.append({"id": m.get("id") or nid, "text": text, "time": m.get("create_time"), "files": files,
+                        "file_names": names[:3], "current": nid in current, "answer": answer(nid)})
+    out.sort(key=lambda x: x["time"] or 0)
+    return out
+
+
+class Stars:
+    """Starred prompts, kept in chats/starred_prompts.json (next to the backups, so it is private like them).
+    {"version": 1, "prompts": {"<conversation id>": {"<message id>": <starred at, unix seconds>}}}"""
+    PATH = os.path.join(CHATS, "starred_prompts.json")
+
+    def __init__(self):
+        self.lock = threading.Lock()
+
+    def load(self):
+        if not os.path.exists(self.PATH):
+            return {}
+        with open(self.PATH, encoding="utf-8") as f:
+            return json.load(f)["prompts"]
+
+    def set(self, chat, message, on):
+        with self.lock:
+            prompts = self.load()  # an unreadable file raises here, so it is never overwritten
+            for m in prompts.values():  # a branched chat repeats its original's messages: one star covers both
+                m.pop(message, None)
+            if on:
+                prompts.setdefault(chat, {})[message] = int(time.time())
+            prompts = {c: m for c, m in prompts.items() if m}
+            tmp = self.PATH + ".tmp"
+            with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+                json.dump({"version": 1, "prompts": prompts}, f, indent=1)
+            os.replace(tmp, self.PATH)
+
+    def safe(self):
+        try:
+            return self.load()
+        except Exception as e:
+            print(f"[warn] could not read {self.PATH}: {e}", file=sys.stderr)
+            return {}
+
+
+STARS = Stars()
+
+
 class Store:
     """Caches per-conversation summaries, invalidated by file mtimes."""
 
@@ -183,7 +296,8 @@ class Store:
             "source_url": manifest.get("source_url"),
             "file_count": len([x for x in manifest.get("files", []) if x.get("status") == "ok"]),
         }
-        entry = {"key": key, "summary": summary, "messages": msgs, "files": manifest.get("files", [])}
+        entry = {"key": key, "summary": summary, "messages": msgs, "files": manifest.get("files", []),
+                 "prompts": user_prompts(conv)}
         self.cache[cid] = entry
         return entry
 
@@ -203,6 +317,11 @@ class Store:
 
 
 STORE = Store()
+
+
+def prompts():
+    """All prompts of all chats for the Prompts Gallery."""
+    return [{**p, "chat": e["summary"]["id"]} for e in STORE.all() for p in e["prompts"]]
 
 
 def search(q, limit=60):
@@ -355,6 +474,19 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._json({"error": str(e)}, 500)
             return self._json({"text": text})
+        if path == "/api/star":  # {chat, message, starred}: star or unstar a prompt
+            if self._foreign():
+                return self.send_error(403)
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(min(n, 65536)) or b"{}")
+                chat, message = str(body.get("chat")), str(body.get("message"))
+                if not any(p["id"] == message and p["chat"] == chat for p in prompts()):
+                    return self._json({"error": "no such prompt"}, 404)
+                STARS.set(chat, message, bool(body.get("starred")))
+            except Exception as e:
+                return self._json({"error": str(e)}, 500)
+            return self._json({"ok": True, "starred": bool(body.get("starred"))})
         if path == "/api/shutdown":
             if self._foreign():
                 return self.send_error(403)
@@ -370,11 +502,14 @@ class Handler(BaseHTTPRequestHandler):
         q = parse_qs(u.query)
         try:
             if path == "/api/ping":
-                return self._json({"app": "chatgpt-local", "ok": True})
+                return self._json({"app": "chatgpt-local", "ok": True, "build": BUILD, "root": ROOT})
             if path == "/api/index":
-                return self._json({"conversations": [e["summary"] for e in STORE.all()], "root": ROOT})
+                return self._json({"conversations": [e["summary"] for e in STORE.all()], "root": ROOT,
+                                   "starred": STARS.safe()})
             if path == "/api/search":
                 return self._json({"results": search((q.get("q") or [""])[0])})
+            if path == "/api/prompts":
+                return self._json({"items": prompts()})
             if path == "/api/library":
                 return self._json({"items": library()})
             if path.startswith("/chats/"):
@@ -391,6 +526,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._file(p) if p else self.send_error(403)
             if path == "/favicon.ico":
                 return self._file(os.path.join(STATIC, "favicon.svg"))
+            if path.startswith("/api/"):
+                return self._json({"error": "unknown request"}, 404)
             # Everything else is a client-side route (/, /c/<id>, /g/<slug>/c/<id>, ...)
             return self._file(os.path.join(STATIC, "index.html"))
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
@@ -411,11 +548,27 @@ def stop_running(port):
 
 
 def already_running(port):
+    """The running portal's ping answer, or None."""
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/ping", timeout=1) as r:
-            return json.load(r).get("app") == "chatgpt-local"
+            info = json.load(r)
+            return info if info.get("app") == "chatgpt-local" else None
     except Exception:
+        return None
+
+
+def replace_outdated(port, info):
+    """Stop a running portal of this folder that was started before the code was updated. True if it is gone."""
+    if info.get("root", ROOT) != ROOT or info.get("build", 0) >= BUILD:
         return False
+    print("An older version of the portal is running. Replacing it with the updated one...")
+    stop_running(port)
+    for _ in range(40):
+        if not already_running(port):
+            return True
+        time.sleep(0.25)
+    print("The older one did not stop. Close its window, then start ChatGPT Local again.")
+    return False
 
 
 def main():
@@ -431,7 +584,8 @@ def main():
         else:
             print("ChatGPT Local is not running.")
         return
-    if already_running(args.port):
+    running = already_running(args.port)
+    if running and not replace_outdated(args.port, running):
         # Only one portal ever runs: this launch just opens the existing one and exits.
         print(f"ChatGPT Local is already running at {url}")
         if args.open:

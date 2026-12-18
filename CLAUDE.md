@@ -7,7 +7,7 @@ with the built-in browser (where the user is signed in to chatgpt.com). `ChatGPT
 
 ```
 ChatGPT Local.bat        launcher: runs portal/server.py --open (port 8800)
-portal/server.py         stdlib-only server: SPA, /chats/* files, /api/index, /api/search, /api/library
+portal/server.py         stdlib-only server: SPA, /chats/* files, /api/index, /api/search, /api/library, /api/prompts, /api/star
 portal/context.py        "Share context": writes chats/<id>/transcript.md + a briefing for another AI session (also a CLI)
 portal/static/           index.html, app.css, app.js (vanilla JS; renders the raw API JSON), dil.js (widgets), charts.js (<Chart>)
 portal/vendor/           markdown-it 14.1.0, KaTeX 0.16.11, highlight.js 11.10.0, mermaid 11.17.2 (offline copies)
@@ -27,6 +27,8 @@ chats/<conversation_id>/
   extras/models.json     raw /backend-api/models (slug -> display name at backup time)
   extras/textdocs.json   raw canvas documents
   transcript.md          DERIVED, not part of the backup: written by "Share context" (portal/context.py); safe to delete
+chats/starred_prompts.json  the user's starred prompts: {prompts: {chat id: {message id: starred at}}}. User data that
+                         exists nowhere else: never delete or publish it
 ```
 
 Principle: store everything raw, derive everything at view time. New portal features must read the saved
@@ -113,7 +115,7 @@ Endpoints the collector uses: `/api/auth/session` (bearer token, never stored),
 ## Running / stopping
 
 Only one portal runs (port 8800). Launching again while it runs just opens the browser and exits after a few
-seconds. Stop it by closing its window, Ctrl+C, the power button at the bottom of the sidebar (`POST
+seconds, unless server.py/context.py changed since it started (`build` in /api/ping): then the new one replaces it. Stop it by closing its window, Ctrl+C, the power button at the bottom of the sidebar (`POST
 /api/shutdown`, refused for foreign `Origin`s), `Stop ChatGPT Local.bat`, or `python portal/server.py --stop`.
 - Sidebar project folders collapse like chatgpt.com's: the folder icon (chevron on hover) toggles that project's
   chat list without navigating; collapsed project ids live in localStorage `cgl-proj-collapsed`.
@@ -123,6 +125,18 @@ seconds. Stop it by closing its window, Ctrl+C, the power button at the bottom o
   a chat's `backed_up_at` counts as an opening, so a fresh backup starts at the top. The home page's "Recent"
   cards stay in last-updated order (they show that date).
 - `<escape>X</escape>` means a literal X (ChatGPT uses it for `<` in tables and widgets).
+
+## Prompts Gallery (/prompts, Ctrl+Shift+K)
+
+- `GET /api/prompts` (`user_prompts` in server.py) = every user message on every branch, with the start of its answer;
+  `current: false` = on a version the user later edited ("Earlier version"). Derived, cached with the chat summary.
+- Branched chats repeat their original's messages with the same ids: the gallery lists each once (the original's), except
+  in the Chats view; stars are per message id, so one star covers all copies.
+- Search runs in the page (`searchPrompts`): all words, any order; a word may match the chat/project name if another
+  matches the prompt; typo matches (`within`, 1 edit from 4 letters, 2 from 8) are listed last as "Close matches".
+- Stars: `POST /api/star {chat, message, starred}` → chats/starred_prompts.json; star button on cards and on prompts in chats.
+- Opening `?m=<message id>`: `showBranchOf` switches to the branch holding it, `holdInView` keeps it in place while
+  images/diagrams load. Scroll only `#scroll`; `scrollIntoView` also shifts the app shell.
 
 ## Interactive widgets (portal/static/dil.js)
 

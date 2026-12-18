@@ -31,6 +31,9 @@ short message and closes by itself). To stop the portal, do any one of:
 - Click any image, PDF, text or code file to preview it. Downloads work too.
 - The model and timestamp under each answer (hover it for the raw model slug and thinking effort).
 - Library: every file you sent and every file ChatGPT generated, across all chats.
+- Prompts Gallery (sidebar, or Ctrl+Shift+K): every prompt you sent, with the start of the answer it got. Search by any
+  words you remember (typos are fine), view by newest, project, chat or starred, and click one to open it in its chat.
+  Copy a prompt to reuse it, or star the good ones (also from inside a chat).
 - Light/dark theme follows your system, or switch it with the button at the bottom of the sidebar.
 - Share context: hover a project or chat in the sidebar, click **…** → **Share context**. It copies a short note
   you can paste into another Claude session; Claude can then read that project's or chat's transcript and files
