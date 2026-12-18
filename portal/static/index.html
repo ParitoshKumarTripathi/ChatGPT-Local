@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ChatGPT Local</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="/vendor/hljs/github-dark.min.css" id="hljs-dark">
+<link rel="stylesheet" href="/vendor/hljs/github.min.css" id="hljs-light" disabled>
+<link rel="stylesheet" href="/static/app.css">
+<script>
+  // Apply saved theme before paint to avoid a flash.
+  try { const t = localStorage.getItem('cgl-theme'); if (t && t !== 'system') document.documentElement.dataset.theme = t; } catch (_) {}
+</script>
+</head>
+<body>
+<div id="app">
+  <aside id="sidebar" class="sidebar"></aside>
+  <div id="scrim" class="scrim"></div>
+  <main id="main" class="main"></main>
+</div>
+<div id="overlay-root"></div>
+<script src="/vendor/markdown-it.min.js"></script>
+<script src="/vendor/katex/katex.min.js"></script>
+<script src="/vendor/hljs/highlight.min.js"></script>
+<script src="/static/dil.js"></script>
+<script src="/static/charts.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

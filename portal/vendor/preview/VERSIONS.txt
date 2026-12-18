@@ -1,0 +1,8 @@
+Offline copies used by code-block previews (portal/static/app.js -> previews):
+vega 5.33.1, vega-lite 5.23.0, vega-embed 6.29.0
+react 18.3.1, react-dom 18.3.1 (UMD), prop-types, @babel/standalone 7.29.17
+recharts 2.15.4 (UMD), three 0.158.0, lucide-react 0.383.0 (UMD), @tailwindcss/browser 4.3.5
+All from the npm registry; each package's license applies.
+vega ships no license file in its npm package; licenses/vega-LICENSE.txt is from its GitHub repository (BSD-3-Clause).
+
+Also used by portal/static/charts.js for <Chart> widgets (React, ReactDOM, prop-types, Recharts loaded in the main page).

@@ -1,0 +1,16 @@
+# Personal backups: never commit these
+/chats/
+/files/
+
+# Local settings and generated files
+.claude/*
+!.claude/launch.json
+.env*
+__pycache__/
+*.pyc
+*.log
+*.part
+*.tmp
+
+# Debug-only source maps of the bundled libraries
+*.map
