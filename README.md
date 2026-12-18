@@ -1,3 +1,5 @@
+<img src="portal/static/favicon.svg" width="96" alt="ChatGPT Local flower icon">
+
 # ChatGPT Local
 
 A view-only copy of your ChatGPT chats that runs entirely on your computer.
